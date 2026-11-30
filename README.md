@@ -16,22 +16,30 @@ Run install.bat
 
 ## Manual install
 Open a cmd terminal \
-CD to your TTS directory: \
-`cd C:\Users\<name>\...\ChazzyTTS` \
-Create virtual environment: \
-`python -m venv .venv` \
-Activate the environment: \
-`.venv\Scripts\activate` \
+CD to your TTS directory:
+```batch
+cd C:\Users\<name>\...\ChazzyTTS
+```
+Create virtual environment:
+```batch
+python -m venv .venv
+```
+Activate the environment:
+```batch
+.venv\Scripts\activate
+```
 Install python libraries: 
-```python
+```batch
 pip install python-vlc
 pip install azure-cognitiveservices-speech
 pip install python-dotenv
 pip install qasync
 pip install PySide6
 ```
-Get "microphone" audio channel: (you may need a virtual audio device) \
-`python GetAudioDevices.py` \
+Get "microphone" audio channel: (you may need a virtual audio device)
+```batch
+python GetAudioDevices.py
+```
 Copy the bytes value into `settings.env` -> `MAIN_CHANNEL` \
 ( eg. "{0.0.0.00000000}.{11111111-aaaa-0000-aaaa-aaaaaaaaaaaa}" )
 
