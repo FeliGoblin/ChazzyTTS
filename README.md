@@ -3,9 +3,8 @@
 Extract ChazzyTTS somewhere on your PC.
 
 Log in to Azure: https://portal.azure.com/ \
-Click "Create a resource" \
-Search for and choose "Speech" by Microsoft \
-Create the resource using a UK region and the "Free" pricing tier \
+Search for "speech" and choose "Speech Services" \
+Create the service using a UK region and the "Free" pricing tier \
 Copy your KEY 1 value into `_settings.env` -> `API_KEY` 
 
 Install 64-bit Python 3.14 if you don't already have it. https://www.python.org/downloads/ \
