@@ -114,9 +114,7 @@ class MainWindow(QMainWindow):
 
         # Emotions
         for emote in Emotion:
-            self.emote_tabs.addTab(
-                str(emote.value.get(Const.LABEL) or ""),
-            )
+            self.emote_tabs.addTab(emote)
 
         self.emote_tabs.currentChanged.connect(self.update_tab_colours)
         self.update_tab_colours(self.emote_tabs.currentIndex())

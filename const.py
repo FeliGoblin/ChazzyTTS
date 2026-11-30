@@ -27,27 +27,12 @@ class Layout(IntEnum):
     DEFAULT_ROWS = 2
 
 
-class Emotion(Enum):
-    DEFAULT = {
-        Const.LABEL: "Default",
-        Const.WIDTH: 50,
-    }
-    EMPATHETIC = {
-        Const.LABEL: "Empathetic",
-        Const.WIDTH: 40,
-    }
-    EXCITED = {
-        Const.LABEL: "Excited",
-        Const.WIDTH: 50,
-    }
-    RELIEVED = {
-        Const.LABEL: "Relieved",
-        Const.WIDTH: 50,
-    }
-    SHY = {
-        Const.LABEL: "Shy",
-        Const.WIDTH: 25,
-    }
+class Emotion(StrEnum):
+    DEFAULT = "Default"
+    EMPATHETIC = "Empathetic"
+    EXCITED = "Excited"
+    RELIEVED = "Relieved"
+    SHY = "Shy"
 
 
 class Voice(StrEnum):
