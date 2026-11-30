@@ -1,7 +1,7 @@
 import vlc
 import time
 
-p = vlc.MediaPlayer("output.wav")
+p = vlc.MediaPlayer("tone.wav")
 
 p.play()
 
@@ -10,6 +10,7 @@ while device:
     print("playing on...")
     print(device.contents.device)
     print(device.contents.description)
+    print("---------")
 
     p.audio_output_device_set(None, device.contents.device)
     time.sleep(3)
