@@ -1,14 +1,12 @@
 import re
 import sys
-import aiofiles
 import vlc
 import logging
 import asyncio
-from functools import partial
-from enum import StrEnum
-from qasync import QEventLoop, asyncSlot
+from qasync import QEventLoop
 
 from PySide6.QtGui import (
+    QColorConstants,
     QFont,
     QFontDatabase,
     QIcon,
@@ -19,15 +17,17 @@ from PySide6.QtCore import QSize, Qt, QTimer, QPointF, QMetaObject, Slot
 
 from PySide6.QtWidgets import (
     QApplication,
-    QLabel,
     QLineEdit,
     QMainWindow,
+    QProxyStyle,
     QPushButton,
+    QStyle,
     QWidget,
     QSizePolicy,
     QHBoxLayout,
     QVBoxLayout,
     QMenu,
+    QTabBar,
 )
 from azure.cognitiveservices.speech import (
     SpeechConfig,
@@ -42,18 +42,11 @@ from azure.cognitiveservices.speech import (
 from const import (
     Const,
     Layout,
-    OBS,
     Emotion,
     Voice,
-    RaidIcon,
-    WebSocketIcon,
-    PhraseMacro,
     FIXES,
     PRONUNCIATIONS,
-    ON,
-    OFF,
 )
-import simpleobsws
 
 logging.basicConfig(level=logging.INFO)
 _LOGGER = logging.getLogger("TTS")
@@ -66,36 +59,19 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.app: QApplication = app
         self.setWindowTitle("Text to Speech")
-        self.start_pos: QPointF = None
+        self.start_pos: QPointF | None = None
 
         # VLC
-        self.player: vlc.MediaPlayer = vlc.MediaPlayer()
-        self.custom_macro_text: str = ""
+        self.player = vlc.MediaPlayer()
 
         # Azure
         self.speech_synthesizer: SpeechSynthesizer | None = None
-        self.tts_emotion: str = Emotion.FRIENDLY
-        self.tts_voice: str = Voice.EN_JANE
+        self.tts_voice: str = Voice.EN_DEREK
         self.setup_synthesis()
 
-        # OBS
-        self.websocket: simpleobsws.WebSocketClient | None = None
-        self.websocket_reconnect_task: asyncio.Task | None = None
-        self.websocket_connected: bool = False
-        self.avatar_item_id: int | None = None
-        self.bubble_item_id: int | None = None
-        self.speaking_task: asyncio.Task | None = None
-        self.html_template: str = ""
-        self.last_tts_text: str = ""
-
         # Widgets
-        self.btn_cust_macro: QPushButton | None = None
+        self.emote_tabs = QTabBar()
         self.input_text: QLineEdit | None = None
-        self.menu_emotion: QMenu | None = None
-        self.menu_voice: QMenu | None = None
-        self.number_row_state: bool = False
-        self.number_row_container: QWidget | None = None
-        self.active_rows: int = Layout.DEFAULT_ROWS
 
         self._build_ui()
 
@@ -103,13 +79,10 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout()
         layout.setSpacing(0)
         layout.setContentsMargins(0, 0, 0, 0)
-        number_row, row_1, row_2, row_3 = (
-            QHBoxLayout(),
-            QHBoxLayout(),
+        emotions, text = (
             QHBoxLayout(),
             QHBoxLayout(),
         )
-        self.number_row_state = False
 
         def make_button(
             text: str = "",
@@ -134,223 +107,63 @@ class MainWindow(QMainWindow):
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             return btn
 
-        def populate_menu(menu: QMenu, items: type[StrEnum], handler):
-            """Fill a QMenu with QAction items from an iterable, binding each to handler."""
-            for value in items:
-                menu.addAction(value.value).triggered.connect(
-                    lambda _, v=value.value: handler(v)
-                )
+        font = self.emote_tabs.font()
+        font.setPointSize(11)
+        self.emote_tabs.setFont(font)        
+        self.emote_tabs.setStyle(TightTabStyle(self.emote_tabs.style()))
 
-        # Raid Icon Macros
-        for icon in RaidIcon:
-            row_1.addWidget(
-                make_button(
-                    icon=Const.ICON_FILE.replace(Const.REPLACE, icon.value, 1),
-                    size=(30, 30),
-                    click=partial(self.play_macro, icon.value),
-                )
+        # Emotions
+        for emote in Emotion:
+            self.emote_tabs.addTab(
+                str(emote.value.get(Const.LABEL) or ""),
             )
 
-        # OBS Connection Button
-        self.btn_websocket = make_button(
-            icon=WebSocketIcon.OFF, size=(25, 30), click=self.trigger_websocket
-        )
-        self.btn_websocket.setIconSize(QSize(15, 15))
-        self.btn_websocket.setStyleSheet(
-            "QPushButton { background: transparent; border: none; }"
-        )
-        row_1.addWidget(self.btn_websocket)
+        self.emote_tabs.currentChanged.connect(self.update_tab_colours)
+        self.update_tab_colours(self.emote_tabs.currentIndex())
 
-        # Spacer
-        row_1.addWidget(QLabel(""))
-
-        # Custom Macro
-        self.btn_cust_macro = make_button(
-            "  Custom Macro  ", click=lambda: self.play_macro(Const.CUSTOM)
-        )
-        row_1.addWidget(self.btn_cust_macro)
-
-        # Phrase Macros
-        for phrase in PhraseMacro:
-            if phrase.name.startswith(Const._):
-                continue
-            row_2.addWidget(
-                make_button(
-                    phrase.value.get(Const.LABEL, ""),
-                    size=(phrase.value.get(Const.WIDTH, 40), 30),
-                    click=partial(self.play_macro, phrase.name.lower()),
-                )
-            )
-
-        # Number Row
-        self.number_row_container = QWidget()
-        number_row = QHBoxLayout(self.number_row_container)
-        number_row.setSpacing(0)
-        number_row.setContentsMargins(0, 0, 0, 0)
-        for num in range(14):
-            number_row.addWidget(
-                make_button(
-                    str(num),
-                    min_size=(30, 30),
-                    click=partial(self.play_macro, f"_{num}"),
-                )
-            )
+        emotions.addWidget(self.emote_tabs)
 
         # Text Input
         self.input_text = QLineEdit()
         self.input_text.setMinimumSize(340, 30)
         self.input_text.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.input_text.setMouseTracking(True)
-        row_3.addWidget(self.input_text)
+        text.addWidget(self.input_text)
 
         # Stop & Repeat Buttons
-        row_3.addWidget(make_button("Stop", size=(50, 30), click=self.stop))
-        row_3.addWidget(
+        text.addWidget(make_button("Stop", size=(50, 30), click=self.stop))
+        text.addWidget(
             make_button(
-                "Repeat", size=(60, 30), click=lambda: self.play_macro(Const.REPEAT)
+                "Repeat", size=(60, 30), click=lambda: self.play(Const.TTS_FILE, Const.MAIN_CHANNEL)
             )
         )
 
         # Layout Stuff
-        layout.addLayout(row_1)
-        layout.addWidget(self.number_row_container)
-        self.number_row_container.hide()
-        layout.addLayout(row_2)
-        layout.addLayout(row_3)
+        layout.addLayout(emotions)
+        layout.addLayout(text)
 
         widget = QWidget()
         widget.setLayout(layout)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setFixedSize(
-            QSize(Layout.FIXED_WIDTH, Layout.FIXED_ROW_HEIGHT * self.active_rows)
+            QSize(Layout.FIXED_WIDTH, Layout.FIXED_ROW_HEIGHT * Layout.DEFAULT_ROWS)
         )
         self.setCentralWidget(widget)
-        self.setWindowFlag(Qt.WindowStaysOnTopHint)
-        self.setWindowFlag(Qt.FramelessWindowHint)
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
 
         # Context Menu
         self.context_menu = QMenu(self)
-        self.menu_emotion = self.context_menu.addMenu("Emotion")
-        self.menu_voice = self.context_menu.addMenu("Voice")
-        self.context_menu.addAction("Toggle Numbers").triggered.connect(
-            self.toggle_number_row
-        )
-        self.context_menu.addAction("Set Custom Macro").triggered.connect(
-            self.set_custom_macro
-        )
         self.context_menu.addAction("Exit").triggered.connect(
             lambda: asyncio.create_task(self.shutdown())
         )
 
-        # Fill menus
-        populate_menu(self.menu_emotion, Emotion, self.set_emotion)
-        populate_menu(self.menu_voice, Voice, self.set_voice)
 
-    async def setup(self):
-        self.websocket_reconnect_task = asyncio.create_task(
-            self.connect_obs_websocket()
-        )
-
-    def toggle_number_row(self) -> None:
-        """Show or hide the number row."""
-        self.number_row_state = not self.number_row_state
-        if self.number_row_state:
-            self.active_rows += 1
-            self.setFixedSize(
-                QSize(Layout.FIXED_WIDTH, Layout.FIXED_ROW_HEIGHT * self.active_rows)
-            )
-            self.number_row_container.show()
-        else:
-            self.active_rows -= 1
-            self.setFixedSize(
-                QSize(Layout.FIXED_WIDTH, Layout.FIXED_ROW_HEIGHT * self.active_rows)
-            )
-            self.number_row_container.hide()
-
-    # ------------------------------
-    # VLC Media Player
-    # ------------------------------
-
-    def play(self, file: str, channel: str) -> None:
-        """Play audio file."""
-        self.player.pause()
-        self.player.set_media(vlc.Media(file))
-        self.player.audio_output_device_set(None, channel)
-        _LOGGER.info("Playing audio file (%s) on %s", file, Const(channel).name)
-        self.player.play()
-
-    def stop(self) -> None:
-        """Stop the player."""
-        _LOGGER.info("Stopping the player")
-        self.player.stop()
-
-    @asyncSlot()
-    async def play_macro(self, macro: str) -> None:
-        """Play the macro file."""
-        if macro == Const.REPEAT:
-            file = Const.TTS_FILE
-            text = ""
-        elif macro == Const.CUSTOM:
-            if not self.custom_macro_text:
-                if not self.input_text.text():
-                    _LOGGER.warning("A custom macro has not been set")
-                    await self.set_progress_message(
-                        "A custom macro has not been set", 4
-                    )
-                    return
-                return self.set_custom_macro()
-            file = Const.CUSTOM_FILE
-            text = self.custom_macro_text
-        else:
-            file = Const.MACRO_FILE.replace(Const.REPLACE, macro, 1)
-            try:
-                text = RaidIcon(macro).value.capitalize() + (
-                    Const.REPLACE if macro != RaidIcon.UNMARKED else ""
-                )
-                _LOGGER.info("Macro is a raid icon")
-            except ValueError:
-                text = PhraseMacro[macro.upper()].value[Const.PHRASE]
-                _LOGGER.info("Macro is a phrase")
-
-        _LOGGER.info(f"Playing macro: {macro}")
-        self.play(file, Const.MAIN_CHANNEL)
-        if self.speaking_task:
-            self.speaking_task.cancel()
-        self.speaking_task = asyncio.create_task(self.avatar_talk(text))
-        # await self.avatar_talk(text)
-
-    # ------------------------------
-    # Settings Menus
-    # ------------------------------
-
-    @asyncSlot()
-    async def set_emotion(self, emotion: str) -> None:
-        """Set the emotion for the TTS."""
-        _LOGGER.info("Setting emotion to: %s", emotion)
-        self.tts_emotion = emotion
-        await self.set_progress_message()
-
-    @asyncSlot()
-    async def set_voice(self, voice: str) -> None:
-        """Set the voice for the TTS."""
-        _LOGGER.info("Setting voice to: %s", voice)
-        self.tts_voice = voice
-        await self.set_progress_message()
-
-    @asyncSlot()
-    async def set_custom_macro(self) -> None:
-        """Set the custom macro."""
-        custom_text = self.input_text.text()
-        if not custom_text:
-            _LOGGER.warning("Custom Macro: No text was entered")
-            await self.set_progress_message("Type macro text here first!", 4)
-            return
-        self.btn_cust_macro.setText(f"  {custom_text}  ")
-        await self.text_to_speech(custom_text, "", create_custom_macro=True)
-        self.custom_macro_text = custom_text
-        self.input_text.clear()
-        _LOGGER.info("Custom macro set: %s", custom_text)
-        await self.set_progress_message(f"Custom macro set to: {custom_text}", 4)
+    def update_tab_colours(self, index):
+        for i in range(self.emote_tabs.count()):
+            self.emote_tabs.setTabTextColor(i, QColorConstants.DarkGray)
+        if index >= 0:
+            self.emote_tabs.setTabTextColor(index, QColorConstants.White)
 
     # ------------------------------
     # LineEdit Information Text
@@ -358,20 +171,39 @@ class MainWindow(QMainWindow):
 
     async def set_progress_message(self, text: str = "", show_for: float = 0) -> None:
         """Put a non-interactive message in the text input area to show status and progress messages.
-
-        With no args given, Voice information is shown as default.
         Optionally show message for set amount of seconds before returning to default."""
-        if not text:
-            voice = self.tts_voice.rsplit("-", 1)[-1]
-            if "Neural" in voice:
-                voice = voice.removesuffix("Neural")
-            text = f" {voice} - {self.tts_emotion}"
 
         _LOGGER.info("Setting the line-edit placeholder to: %s", text)
-        self.input_text.setPlaceholderText(text)
+        if self.input_text is not None:
+            self.input_text.setPlaceholderText(text)
         if show_for:
             await asyncio.sleep(show_for)
             await self.set_progress_message()
+
+    # ------------------------------
+    # VLC Media Player
+    # ------------------------------
+
+    def play(self, file: str, channel: str) -> None:
+        """Play audio file."""
+        if self.player is None:
+            _LOGGER.error("Cannot play audio: VLC media player is unavailable")
+            asyncio.create_task(self.set_progress_message("Cannot play audio: VLC media player is unavailable"))
+            return
+        self.player.pause()
+        self.player.set_media(vlc.Media(file))
+        self.player.audio_output_device_set(None, channel)
+        _LOGGER.info("Playing audio file (%s) on %s", file, Const(channel).name)
+        asyncio.create_task(self.set_progress_message("Playing audio", 2))
+        self.player.play()
+
+    def stop(self) -> None:
+        """Stop the player."""
+        _LOGGER.info("Stopping the player")
+        if self.player is not None:
+            self.player.stop()
+            asyncio.create_task(self.set_progress_message("Stopped audio", 2))
+
 
     # ------------------------------
     # Azure Text to Speech
@@ -395,7 +227,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def clear_text_input(self):
-        self.input_text.clear()
+        if self.input_text is not None:
+            self.input_text.clear()
 
     async def text_to_speech(
         self, input_text: str, channel: str, *, create_custom_macro: bool = False
@@ -407,8 +240,6 @@ class MainWindow(QMainWindow):
 
         # text_to_speech() not in GUI thread, so interact with widget with invokeMethod
         QMetaObject.invokeMethod(self, "clear_text_input")
-        tts_rate = "5"
-        tts_pitch = "4"
 
         _LOGGER.info("Fixing typing mistakes")
         for mistake, fix in FIXES.items():
@@ -427,236 +258,47 @@ class MainWindow(QMainWindow):
         tts_ssml = (
             '<speak xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="http://www.w3.org/2001/mstts" '
             + 'xmlns:emo="http://www.w3.org/2009/10/emotionml" version="1.0" xml:lang="en-US">'
-            + f'<voice name="{self.tts_voice}"><mstts:express-as style="{self.tts_emotion.lower()}" styledegree="1">'
-            + f'<prosody rate="{tts_rate}%" pitch="{tts_pitch}%">{tts_input}</prosody>'
+            + f'<voice name="{self.tts_voice}"><mstts:express-as style="{self.emote_tabs.tabText(self.emote_tabs.currentIndex()).lower()}" styledegree="1">'
+            + f'<prosody rate="{Const.TTS_RATE}%" pitch="{Const.TTS_PITCH}%">{tts_input}</prosody>'
             + "</mstts:express-as></voice></speak>"
         )
+
+        if self.speech_synthesizer is None:
+            _LOGGER.error("Cannot synthesize speech: Azure TTS is unavailable")
+            await self.set_progress_message("Cannot synthesize speech: Azure TTS is unavailable")
+            return
 
         tts_result = await asyncio.to_thread(
             self.speech_synthesizer.speak_ssml_async(tts_ssml).get
         )
+        if tts_result is None:
+            _LOGGER.error("Speech synthesis returned no result")
+            await self.set_progress_message("Speech synthesis returned no result")
+            return
+
         if tts_result.reason == ResultReason.Canceled:
             cancellation_details = tts_result.cancellation_details
             _LOGGER.warning(
                 "Speech synthesis canceled: %s", cancellation_details.reason
             )
+            await self.set_progress_message(f"Speech synthesis canceled: {cancellation_details.reason}")
             if cancellation_details.reason == CancellationReason.Error:
                 if cancellation_details.error_details:
                     _LOGGER.error(
                         "Error details: %s", cancellation_details.error_details
                     )
+                    await self.set_progress_message(f"Error details: {cancellation_details.error_details}")
             return
 
         # Save speech to memory.
         tts_stream = AudioDataStream(tts_result)
 
-        # Save the custom macro if applicable.
-        if create_custom_macro:
-            tts_stream.save_to_wav_file(Const.CUSTOM_FILE)
-            _LOGGER.info("Saved custom macro file: %s", Const.CUSTOM_FILE)
-            return
-
         tts_stream.save_to_wav_file(Const.TTS_FILE)
         _LOGGER.info("Saved speech file: %s", Const.TTS_FILE)
+        await self.set_progress_message(f"Saved speech file: {Const.TTS_FILE}")
         self.last_tts_text = input_text
         self.play(Const.TTS_FILE, channel)
-        if self.speaking_task:
-            self.speaking_task.cancel()
-        self.speaking_task = asyncio.create_task(
-            self.avatar_talk(
-                alt_channel=False if channel == Const.MAIN_CHANNEL else True
-            )
-        )
-        # await self.avatar_talk()
 
-    # ------------------------------
-    # OBS Websocket
-    # ------------------------------
-
-    @asyncSlot()
-    async def trigger_websocket(self):
-        # if self.websocket and self.websocket.is_identified():
-        if self.websocket:
-            await self.config_websocket_status(OFF)
-            await self.set_progress_message("OBS Disconnected", 2)
-            return
-        self.websocket_reconnect_task = asyncio.create_task(
-            self.connect_obs_websocket()
-        )
-
-    async def config_websocket_status(self, toggle: bool, soft: bool = False) -> None:
-        if not toggle:
-            if not soft:
-                # if self.websocket and self.websocket.is_identified():
-                if self.websocket:
-                    await self.websocket.disconnect()
-                if self.websocket_reconnect_task:
-                    self.websocket_reconnect_task.cancel()
-            self.websocket = None
-            self.websocket_reconnect_task = None
-
-        self.websocket_connected = toggle
-        self.btn_websocket.setIcon(WebSocketIcon.ON if toggle else WebSocketIcon.OFF)
-
-    async def connect_obs_websocket(self) -> None:
-        """Set up async OBS WebSocket client and get scene item IDs."""
-        delay = 20  # seconds between connection checks
-        retries = 3  # number of retries after a disconnect
-        attempt = 0
-        disconnected = False
-
-        self.websocket = simpleobsws.WebSocketClient(
-            url=f"ws://{OBS.HOST}:{OBS.PORT}", password=OBS.PWD
-        )
-
-        while True:
-            if self.websocket_connected:
-                if self.websocket and self.websocket.is_identified():
-                    _LOGGER.info("OBS WebSocket identified.")
-                    await asyncio.sleep(delay)
-                    continue
-                _LOGGER.warning("OBS WebSocket disconnected, attempting reconnect...")
-                self.websocket_connected = False
-                disconnected = True
-                self.btn_websocket.setIcon(WebSocketIcon.OFF_RED)
-
-            if attempt >= retries:
-                _LOGGER.warning("Connection failed. Stopping attempts.")
-                await self.set_progress_message()
-                await self.config_websocket_status(OFF)
-                break
-            attempt += 1
-
-            _LOGGER.info("Attempting to connect to OBS WebSocket...")
-            if disconnected:
-                dc = "OBS disconnected! " if attempt == 1 else ""
-                await self.set_progress_message(dc + "Attempting to reconnect...")
-            else:
-                await self.set_progress_message("Connecting to OBS WebSocket...")
-
-            try:
-                await self.websocket.connect()
-                await self.websocket.wait_until_identified()
-
-                # Get avatar and speech-bubble item IDs
-                avatar_response = await self.websocket.call(
-                    simpleobsws.Request(
-                        "GetSceneItemId",
-                        {"sceneName": OBS.AVA_SCENE, "sourceName": OBS.AVA_SOURCE},
-                    )
-                )
-                self.avatar_item_id = avatar_response.responseData["sceneItemId"]
-
-                bubble_response = await self.websocket.call(
-                    simpleobsws.Request(
-                        "GetSceneItemId",
-                        {"sceneName": OBS.BUB_SCENE, "sourceName": OBS.BUB_SOURCE},
-                    )
-                )
-                self.bubble_item_id = bubble_response.responseData["sceneItemId"]
-
-                _LOGGER.info("Connected to OBS!")
-                attempt = 0
-                disconnected = False
-                await self.config_websocket_status(ON)
-                await self.set_progress_message("Connected to OBS!", 2)
-
-            except Exception as e:
-                _LOGGER.warning(f"OBS connection failed: {e}")
-                self.btn_websocket.setIcon(WebSocketIcon.OFF_RED)
-                await self.set_progress_message(str(e).split("]", 1)[-1], 5)
-                if not disconnected:
-                    await self.config_websocket_status(OFF)
-                    break
-            else:
-                if not self.html_template:
-                    await self.load_html_template()
-                await asyncio.sleep(delay)
-
-    async def load_html_template(self):
-        async with aiofiles.open("speech-bubble-template.html", "r") as f:
-            self.html_template = await f.read()
-
-    async def avatar_talk(
-        self, override: str | None = None, alt_channel: bool = False
-    ) -> None:
-        """Make the on-screen avatar talk while the speech audio is playing."""
-        if self.websocket and self.websocket.is_identified():
-            await self.send_speech_bubble_text(False)
-            await asyncio.sleep(0.2)
-            await self.send_speech_bubble_text(
-                True, override or self.last_tts_text, alt_channel
-            )
-            await self.move_mouth(True)
-            while self.player.is_playing():
-                await self.move_mouth(False)
-                await asyncio.sleep(0.2)
-                await self.move_mouth(True)
-                await asyncio.sleep(0.2)
-            await self.move_mouth(False)
-            await asyncio.sleep(3)
-            await self.send_speech_bubble_text(False)
-
-    async def move_mouth(self, enable: bool) -> None:
-        """Enable and disable the open-mouth image of the avatar."""
-        if self.avatar_item_id:
-            await self.websocket.call(
-                simpleobsws.Request(
-                    "SetSceneItemEnabled",
-                    {
-                        "sceneName": OBS.AVA_SCENE,
-                        "sceneItemId": self.avatar_item_id,
-                        "sceneItemEnabled": enable,
-                    },
-                )
-            )
-
-    async def send_speech_bubble_text(
-        self, enable: bool, text: str = "", alt_channel: bool = False
-    ) -> None:
-        """Update the speech-bubble HTML, and enable/disable the speech-bubble browser source."""
-        if not self.html_template:
-            await self.load_html_template()
-        if not self.html_template:
-            await self.set_progress_message("HTML template could not be loaded")
-
-        if self.bubble_item_id:
-            if text and self.html_template:
-                icon = ""
-                if text.endswith(Const.REPLACE):
-                    text = text.removesuffix(Const.REPLACE)
-                    icon = (
-                        f'&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<img src="icons/{text}.png" />'
-                    )
-                html = self.html_template.replace(
-                    Const.REPLACE, "show" if alt_channel else "hide", 1
-                )
-                html = html.replace(Const.REPLACE, text + icon, 1)
-                async with aiofiles.open("speech-bubble.html", "w") as f:
-                    await f.write(html)
-
-                await self.websocket.call(
-                    simpleobsws.Request(
-                        "PressInputPropertiesButton",
-                        {
-                            "inputName": OBS.BUB_SOURCE,
-                            "propertyName": "refreshnocache",
-                        },
-                    )
-                )
-
-            await self.websocket.call(
-                simpleobsws.Request(
-                    "SetSceneItemEnabled",
-                    {
-                        "sceneName": OBS.BUB_SCENE,
-                        "sceneItemId": self.bubble_item_id,
-                        "sceneItemEnabled": enable,
-                    },
-                )
-            )
-        else:
-            await self.set_progress_message("Speech bubble ID not loaded")
 
     # ------------------------------
     # Event managers
@@ -666,17 +308,11 @@ class MainWindow(QMainWindow):
         """Detect when Return or Shift + Return is pressed."""
         if event.key() == Qt.Key.Key_Return:
             if event.modifiers() == Qt.KeyboardModifier.ShiftModifier:
-                if self.input_text.text():
-                    _LOGGER.info("Shift + Return pressed for alt mic channel")
-                    asyncio.create_task(
-                        self.text_to_speech(self.input_text.text(), Const.ALT_CHANNEL)
-                    )
-                else:
-                    _LOGGER.info(
-                        "Shift + Return pressed with no text input. Stopping player."
-                    )
-                    self.stop()
-            elif self.input_text.text():
+                _LOGGER.info(
+                    "Shift + Return pressed, stopping player."
+                )
+                self.stop()
+            elif self.input_text is not None and self.input_text.text():
                 _LOGGER.info("Return pressed for main mic channel")
                 asyncio.create_task(
                     self.text_to_speech(self.input_text.text(), Const.MAIN_CHANNEL)
@@ -719,13 +355,15 @@ class MainWindow(QMainWindow):
     async def shutdown(self):
         """Disconnect from OBS and clean up."""
         _LOGGER.info("Shutting down...")
-        try:
-            await self.config_websocket_status(OFF)
-            _LOGGER.info("OBS WebSocket disconnected.")
-        except Exception as e:
-            _LOGGER.warning(f"Error while disconnecting OBS WebSocket: {e}")
+        await self.set_progress_message("Shutting down...")
         self.stop()
         QTimer.singleShot(0, self.app.quit)
+
+class TightTabStyle(QProxyStyle):
+    def pixelMetric(self, metric, option=None, widget=None):
+        if metric == QStyle.PixelMetric.PM_TabBarTabHSpace:
+            return 8    # total extra horizontal space per tab
+        return super().pixelMetric(metric, option, widget)
 
 
 def setup_event_loop(app):
@@ -754,8 +392,7 @@ def main():
     loop = setup_event_loop(app)
 
     with loop:
-        _LOGGER.info("Starting event loop and scheduling OBS WebSocket setup...")
-        loop.call_soon(asyncio.create_task, window.setup())
+        _LOGGER.info("Starting event loop...")
         try:
             loop.run_forever()
         finally:

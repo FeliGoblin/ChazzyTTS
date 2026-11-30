@@ -1,13 +1,11 @@
 pip install python-vlc
 pip install azure-cognitiveservices-speech
 pip install python-dotenv
-pip install simpleobsws
 pip install qasync
-pip install aiofiles
 pip install PySide6
 
 font PTN77f.ttf:
 https://github.com/desero/pt-sans
 
-edit secrets.env
+edit settings.env
 GetAudioDevices.py for audio channels
