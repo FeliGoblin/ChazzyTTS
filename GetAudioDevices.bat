@@ -1,2 +1,2 @@
 cd /d "%~dp0"
-start "" ".venv\Scripts\pythonw.exe" GetAudioDevices.py
+start "" ".venv\Scripts\python.exe" GetAudioDevices.py
