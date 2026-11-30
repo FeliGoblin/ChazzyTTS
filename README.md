@@ -44,7 +44,11 @@ Copy the bytes value into `_settings.env` -> `MAIN_CHANNEL` \
 
 Rename `_settings.env` to `settings.env`
 
-TTS.bat should open your TTS software
+## Then..
+
+TTS.bat should open your TTS software \
+Middle mouse button + drag to move the window around \
+Right-click, exit, to close the app
 
 ## Optional
 Download the font: \
