@@ -6,7 +6,7 @@ Log in to Azure: https://portal.azure.com/ \
 Click "Create a resource" \
 Search for and choose "Speech" by Microsoft \
 Create the resource using a UK region and the "Free" pricing tier \
-Copy your KEY 1 value into `settings.env` -> `API_KEY` 
+Copy your KEY 1 value into `_settings.env` -> `API_KEY` 
 
 Install 64-bit Python 3.14 if you don't already have it. https://www.python.org/downloads/ \
 Install 64-bit VLC Player. https://get.videolan.org/vlc/3.0.24/win64/vlc-3.0.24-win64.exe 
@@ -40,8 +40,12 @@ Get "microphone" audio channel: (you may need a virtual audio device)
 ```batch
 python GetAudioDevices.py
 ```
-Copy the bytes value into `settings.env` -> `MAIN_CHANNEL` \
+Copy the bytes value into `_settings.env` -> `MAIN_CHANNEL` \
 ( eg. "{0.0.0.00000000}.{11111111-aaaa-0000-aaaa-aaaaaaaaaaaa}" )
+
+Rename `_settings.env` to `settings.env`
+
+TTS.bat should open your TTS software
 
 ## Optional
 Download the font: \
