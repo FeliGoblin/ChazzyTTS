@@ -41,7 +41,7 @@ class Emotion(Enum):
         Const.WIDTH: 50,
     }
     RELIEVED = {
-        Const.LABEL: "relieved",
+        Const.LABEL: "Relieved",
         Const.WIDTH: 50,
     }
     SHY = {
